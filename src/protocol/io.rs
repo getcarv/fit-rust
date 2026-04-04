@@ -1,6 +1,10 @@
-use binrw::__private::Required;
-use binrw::{BinResult, BinWrite, BinWriterExt, Endian};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Result, Seek, SeekFrom, Write};
+
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub enum Endian {
+    Little,
+    Big,
+}
 
 pub fn skip_bytes<R>(map: &mut R, s: u8)
 where
@@ -69,19 +73,6 @@ where
     }
 }
 
-pub fn write_bin<R, T>(map: &mut R, b: T, endian: Endian) -> BinResult<()>
-where
-    R: Write + Seek,
-    T: BinWrite,
-    for<'a> T::Args<'a>: Required,
-{
-    if endian == Endian::Little {
-        map.write_le(&b)
-    } else {
-        map.write_be(&b)
-    }
-}
-
 pub fn read_i32<R>(map: &mut R, endian: Endian) -> i32
 where
     R: Read,
@@ -139,6 +130,58 @@ where
     } else {
         i64::from_be_bytes(arr)
     }
+}
+
+// Write helpers
+
+pub fn write_u8<W: Write>(w: &mut W, v: u8) -> Result<()> {
+    w.write_all(&[v])
+}
+
+pub fn write_i8<W: Write>(w: &mut W, v: i8) -> Result<()> {
+    w.write_all(&[v as u8])
+}
+
+pub fn write_u16<W: Write>(w: &mut W, v: u16, endian: Endian) -> Result<()> {
+    let bytes = if endian == Endian::Little { v.to_le_bytes() } else { v.to_be_bytes() };
+    w.write_all(&bytes)
+}
+
+pub fn write_i16<W: Write>(w: &mut W, v: i16, endian: Endian) -> Result<()> {
+    let bytes = if endian == Endian::Little { v.to_le_bytes() } else { v.to_be_bytes() };
+    w.write_all(&bytes)
+}
+
+pub fn write_u32<W: Write>(w: &mut W, v: u32, endian: Endian) -> Result<()> {
+    let bytes = if endian == Endian::Little { v.to_le_bytes() } else { v.to_be_bytes() };
+    w.write_all(&bytes)
+}
+
+pub fn write_i32<W: Write>(w: &mut W, v: i32, endian: Endian) -> Result<()> {
+    let bytes = if endian == Endian::Little { v.to_le_bytes() } else { v.to_be_bytes() };
+    w.write_all(&bytes)
+}
+
+pub fn write_u64<W: Write>(w: &mut W, v: u64, endian: Endian) -> Result<()> {
+    let bytes = if endian == Endian::Little { v.to_le_bytes() } else { v.to_be_bytes() };
+    w.write_all(&bytes)
+}
+
+pub fn write_i64<W: Write>(w: &mut W, v: i64, endian: Endian) -> Result<()> {
+    let bytes = if endian == Endian::Little { v.to_le_bytes() } else { v.to_be_bytes() };
+    w.write_all(&bytes)
+}
+
+pub fn write_f32<W: Write>(w: &mut W, v: f32, endian: Endian) -> Result<()> {
+    write_u32(w, v.to_bits(), endian)
+}
+
+pub fn write_f64<W: Write>(w: &mut W, v: f64, endian: Endian) -> Result<()> {
+    write_u64(w, v.to_bits(), endian)
+}
+
+pub fn write_bytes<W: Write>(w: &mut W, v: &[u8]) -> Result<()> {
+    w.write_all(v)
 }
 
 fn arr2<R>(map: &mut R) -> [u8; 2]

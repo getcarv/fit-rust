@@ -7,17 +7,19 @@ use crate::protocol::get_field_string_value::{
 use crate::protocol::get_field_type::get_field_type_fn;
 use crate::protocol::io::{
     read_i16, read_i32, read_i64, read_i8, read_u16, read_u16_arr, read_u32, read_u32_arr,
-    read_u64, read_u8, read_u8_arr, skip_bytes, write_bin,
+    read_u64, read_u8, read_u8_arr, skip_bytes,
+    write_u8, write_i8, write_u16, write_i16, write_u32, write_i32, write_u64, write_i64,
+    write_f32, write_f64, write_bytes,
+    Endian,
 };
 use crate::protocol::message_type::MessageType;
 use crate::protocol::value::Value;
 use crate::protocol::{
     DefinitionMessage, FieldDefinition, MatchFieldTypeFn, MatchOffsetFn, MatchScaleFn,
 };
-use binrw::{BinResult, Endian};
 use copyless::VecHelper;
 use std::fmt::{Debug, Formatter};
-use std::io::{Read, Seek, Write};
+use std::io::{Read, Result, Seek, Write};
 
 #[derive(Clone, PartialEq)]
 pub struct DataField {
@@ -40,11 +42,12 @@ impl DataField {
         }
     }
 
-    #[binrw::parser(reader, endian)]
-    pub fn parse_data_field(
+    pub fn parse_data_field<R: Read + Seek>(
+        reader: &mut R,
+        endian: Endian,
         message_type: MessageType,
         fields: &Vec<FieldDefinition>,
-    ) -> BinResult<Vec<DataField>> {
+    ) -> Vec<DataField> {
         let mut values = Vec::with_capacity(fields.len());
         if message_type == MessageType::None {
             let size_sum: u8 = fields.iter().map(|field| field.size).sum();
@@ -68,8 +71,7 @@ impl DataField {
                 DataField::process_read_value(v, fields, scales, offsets);
             }
         }
-        // values.shrink_to_fit();
-        Ok(values)
+        values
     }
 
     #[allow(clippy::cognitive_complexity)]
@@ -446,12 +448,13 @@ impl DataField {
         }
     }
 
-    #[binrw::writer(writer, endian)]
-    pub fn write_data_field(
+    pub fn write_data_field<W: Write + Seek>(
         values: &Vec<DataField>,
+        writer: &mut W,
+        endian: Endian,
         message_type: MessageType,
         def_msg: &DefinitionMessage,
-    ) -> BinResult<()> {
+    ) -> Result<()> {
         let scales = get_field_scale_fn(message_type);
         let offsets = get_field_offset_fn(message_type);
         let fields = get_field_type_fn(message_type);
@@ -459,35 +462,49 @@ impl DataField {
             let def_field = def_msg.fields.get(i);
             let value = DataField::process_write_value(field, fields, scales, offsets, def_field);
             let _ = match &value {
-                Value::U8(v) => write_bin(writer, v, endian),
-                Value::I8(v) => write_bin(writer, v, endian),
-                Value::U16(v) => write_bin(writer, v, endian),
-                Value::I16(v) => write_bin(writer, v, endian),
-                Value::U32(v) => write_bin(writer, v, endian),
-                Value::I32(v) => write_bin(writer, v, endian),
-                Value::U64(v) => write_bin(writer, v, endian),
-                Value::I64(v) => write_bin(writer, v, endian),
-                Value::F32(v) => write_bin(writer, v, endian),
-                Value::F64(v) => write_bin(writer, v, endian),
-                Value::ArrU8(v) => write_bin(writer, v, endian),
-                Value::ArrU16(v) => write_bin(writer, v, endian),
-                Value::ArrU32(v) => write_bin(writer, v, endian),
-                Value::Time(v) => write_bin(writer, v, endian),
-                Value::String(v) => write_bin(writer, v.as_bytes(), endian),
+                Value::U8(v) => write_u8(writer, *v),
+                Value::I8(v) => write_i8(writer, *v),
+                Value::U16(v) => write_u16(writer, *v, endian),
+                Value::I16(v) => write_i16(writer, *v, endian),
+                Value::U32(v) => write_u32(writer, *v, endian),
+                Value::I32(v) => write_i32(writer, *v, endian),
+                Value::U64(v) => write_u64(writer, *v, endian),
+                Value::I64(v) => write_i64(writer, *v, endian),
+                Value::F32(v) => write_f32(writer, *v, endian),
+                Value::F64(v) => write_f64(writer, *v, endian),
+                Value::ArrU8(v) => write_bytes(writer, v),
+                Value::ArrU16(v) => {
+                    for val in v {
+                        write_u16(writer, *val, endian)?;
+                    }
+                    Ok(())
+                }
+                Value::ArrU32(v) => {
+                    for val in v {
+                        write_u32(writer, *val, endian)?;
+                    }
+                    Ok(())
+                }
+                Value::Time(v) => write_u32(writer, *v, endian),
+                Value::String(v) => write_bytes(writer, v.as_bytes()),
                 Value::Enum(e) => {
                     println!(
                         "Write Enum({:?}) is unimplemented, def_field: {:?}",
                         e, def_field
                     );
-                    Ok(DataField::write_none(writer, endian, def_field))
+                    DataField::write_none(writer, def_field);
+                    Ok(())
                 }
-                Value::None => Ok(DataField::write_none(writer, endian, def_field)),
+                Value::None => {
+                    DataField::write_none(writer, def_field);
+                    Ok(())
+                }
             };
         }
         Ok(())
     }
 
-    fn write_none<W>(writer: &mut W, endian: Endian, def_field: Option<&FieldDefinition>)
+    fn write_none<W>(writer: &mut W, def_field: Option<&FieldDefinition>)
     where
         W: Write + Seek,
     {
@@ -497,7 +514,7 @@ impl DataField {
             }
             Some(def_field) => {
                 let vec: Vec<u8> = vec![0x00; def_field.size as usize];
-                let _ = write_bin(writer, vec, endian);
+                let _ = write_bytes(writer, &vec);
             }
         }
     }

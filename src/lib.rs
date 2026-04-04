@@ -1,6 +1,6 @@
 pub mod protocol;
 
-use crate::protocol::io::{skip_bytes, write_bin};
+use crate::protocol::io::{skip_bytes, write_u16, Endian};
 use crate::protocol::macros::get_field_value;
 use crate::protocol::message_type::MessageType;
 use crate::protocol::value::Value;
@@ -8,12 +8,11 @@ use crate::protocol::{
     calculate_fit_crc, DataMessage, DefinitionMessage, FitDataMessage, FitDefinitionMessage,
     FitHeader, FitMessage, FitMessageHeader,
 };
-use binrw::{BinReaderExt, BinResult, BinWrite, Endian, Error};
 use std::collections::VecDeque;
 use std::fmt;
 use std::fmt::{Debug, Formatter};
 use std::fs::{read, write};
-use std::io::{Cursor, Seek, SeekFrom, Write};
+use std::io::{Cursor, Result, Seek, SeekFrom, Write};
 use std::ops::Div;
 use std::path::Path;
 
@@ -31,21 +30,21 @@ impl Debug for Fit {
 }
 
 impl Fit {
-    pub fn read(buf: Vec<u8>) -> BinResult<Self> {
+    pub fn read(buf: Vec<u8>) -> Result<Self> {
         let mut cursor = Cursor::new(buf);
-        let header: FitHeader = cursor.read_ne()?;
+        let header = FitHeader::read_from(&mut cursor)?;
         let mut queue: VecDeque<(u8, FitDefinitionMessage)> = VecDeque::new();
 
         let mut data: Vec<FitMessage> = Vec::new();
         loop {
-            let message_header: FitMessageHeader = cursor.read_ne()?;
+            let message_header = FitMessageHeader::read_from(&mut cursor);
             match message_header.definition {
                 true => {
                     if message_header.dev_fields {
                         unimplemented!("message_header.dev_fields is unimplemented");
                     }
-                    let definition_message: DefinitionMessage =
-                        cursor.read_ne_args((message_header.dev_fields,))?;
+                    let definition_message =
+                        DefinitionMessage::read_from(&mut cursor, message_header.dev_fields)?;
 
                     let local_num = message_header.local_num;
                     let def = FitDefinitionMessage {
@@ -60,7 +59,7 @@ impl Fit {
                         None => continue,
                         Some((_, def)) => def,
                     };
-                    let data_message: DataMessage = cursor.read_ne_args((definition,))?;
+                    let data_message = DataMessage::read_from(&mut cursor, definition)?;
                     if data_message.message_type == MessageType::None {
                         continue;
                     }
@@ -77,7 +76,7 @@ impl Fit {
         Ok(Fit { header, data })
     }
 
-    pub fn write<P: AsRef<Path>>(&self, file: P) -> BinResult<()> {
+    pub fn write<P: AsRef<Path>>(&self, file: P) -> Result<()> {
         let mut buf = Vec::with_capacity(
             (self.header.data_size + self.header.header_size as u32 + 2) as usize,
         );
@@ -87,38 +86,37 @@ impl Fit {
         Ok(())
     }
 
-    fn write_crc(header: FitHeader, buf: &mut Vec<u8>) -> BinResult<()> {
+    fn write_crc(header: FitHeader, buf: &mut Vec<u8>) -> Result<()> {
         let mut header_crc: Option<u16> = None;
         if header.crc.is_some() {
-            let header = &buf[0..(header.header_size - 2) as usize];
-            header_crc = Some(calculate_fit_crc(&header));
+            let header_bytes = &buf[0..(header.header_size - 2) as usize];
+            header_crc = Some(calculate_fit_crc(header_bytes));
         }
         let end_byte = header.header_size as u32 + header.data_size;
         let body = &buf[header.header_size as usize..end_byte as usize];
-        let body_crc = calculate_fit_crc(&body);
+        let body_crc = calculate_fit_crc(body);
         let mut writer = Cursor::new(buf);
         match header_crc {
             None => {}
             Some(crc) => {
                 writer.seek(SeekFrom::Start(header.header_size as u64 - 2))?;
-                write_bin(&mut writer, crc, Endian::Little)?;
+                write_u16(&mut writer, crc, Endian::Little)?;
             }
         }
         writer.seek(SeekFrom::End(0))?;
-        write_bin(&mut writer, body_crc, Endian::Little)?;
+        write_u16(&mut writer, body_crc, Endian::Little)?;
         writer.flush()?;
         Ok(())
     }
 
-    pub(crate) fn write_buf(&self, buf: &mut Vec<u8>) -> BinResult<FitHeader> {
+    pub(crate) fn write_buf(&self, buf: &mut Vec<u8>) -> Result<FitHeader> {
         let mut queue: VecDeque<(u8, FitDefinitionMessage)> = VecDeque::new();
         let mut writer = Cursor::new(buf);
         skip_bytes(&mut writer, self.header.header_size);
         for massage in &self.data {
             match massage {
                 FitMessage::Definition(msg) => {
-                    msg.header.write(&mut writer)?;
-                    msg.data.write(&mut writer)?;
+                    msg.write_to(&mut writer)?;
                     let local_num = msg.header.local_num;
                     queue.push_front((local_num, msg.clone()));
                 }
@@ -132,8 +130,8 @@ impl Fit {
                         None => {}
                         Some(def) => {
                             if &msg.data.message_type != &MessageType::None {
-                                msg.header.write(&mut writer)?;
-                                msg.data.write(&mut writer, &def.data)?;
+                                msg.header.write_to(&mut writer)?;
+                                msg.data.write_to(&mut writer, &def.data)?;
                             }
                         }
                     }
@@ -143,7 +141,7 @@ impl Fit {
         let mut header = self.header.clone();
         header.data_size = writer.position() as u32 - header.header_size as u32;
         writer.seek(SeekFrom::Start(0))?;
-        header.write(&mut writer)?;
+        header.write_to(&mut writer)?;
         writer.flush()?;
         Ok(header)
     }
@@ -151,13 +149,13 @@ impl Fit {
 
 impl Fit {
     #[allow(unused)]
-    pub fn merge<P: AsRef<Path>>(files: Vec<P>, path: P) -> BinResult<()> {
+    pub fn merge<P: AsRef<Path>>(files: Vec<P>, path: P) -> Result<()> {
         if files.is_empty() || files.len() <= 1 {
             eprintln!("Error files is empty: {:?}", files.len());
-            return Err(Error::Io(binrw::io::Error::new(
-                binrw::io::ErrorKind::UnexpectedEof,
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
                 "Error files is empty!",
-            )));
+            ));
         }
         let file = read(files.get(0).unwrap()).unwrap();
         let mut fit: Fit = Fit::read(file)?;
@@ -184,7 +182,6 @@ impl Fit {
                 .collect();
 
             for i in to_move.into_iter().rev() {
-                // Here, we directly take the message without wrapping it in an Option.
                 let message = tmp.data.swap_remove(i);
                 fit.data.push(message);
             }

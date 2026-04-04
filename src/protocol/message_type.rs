@@ -1,5 +1,5 @@
-use crate::protocol::io::write_bin;
-use binrw::BinResult;
+use crate::protocol::io::{write_u16, Endian};
+use std::io::{Result, Write};
 
 macro_rules! enum_from_primitive {
     ($typ:ident, $t:ty, $($name:ident = $value:expr),+,) => {
@@ -136,20 +136,16 @@ enum_from_primitive! {
 }
 
 #[allow(unused)]
-#[binrw::writer(writer, endian)]
-pub fn write_message_type(value: &MessageType) -> BinResult<()> {
-    write_bin(writer, value.to_primitive(), endian)?;
-    Ok(())
+pub fn write_message_type<W: Write>(writer: &mut W, value: &MessageType, endian: Endian) -> Result<()> {
+    write_u16(writer, value.to_primitive(), endian)
 }
 
-#[binrw::parser()]
-pub fn parse_message_type(value: u16) -> BinResult<MessageType> {
+pub fn parse_message_type(value: u16) -> MessageType {
     if let Some(message_type) = MessageType::from_primitive(value) {
-        return Ok(message_type);
-    } else {
-        match value {
-            0xFF00..=0xFFFE => Ok(MessageType::MfgRangeMin),
-            _ => Ok(MessageType::None),
-        }
+        return message_type;
+    }
+    match value {
+        0xFF00..=0xFFFE => MessageType::MfgRangeMin,
+        _ => MessageType::None,
     }
 }

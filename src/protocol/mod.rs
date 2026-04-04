@@ -16,41 +16,70 @@ use crate::protocol::consts::{
 };
 use crate::protocol::data_field::DataField;
 use crate::protocol::get_field_string_value::FieldType;
+use crate::protocol::io::{
+    read_u8, read_u16, write_u8, write_u16, Endian,
+};
 use crate::protocol::message_type::MessageType;
-use binrw::{binrw, BinRead, BinResult, BinWrite, Endian};
 use std::fmt::Debug;
-use std::io::{Seek, Write};
+use std::io::{Read, Result, Seek, Write};
+
+pub use io::Endian as FitEndian;
 
 pub type MatchScaleFn = fn(usize) -> Option<f32>;
 pub type MatchOffsetFn = fn(usize) -> Option<i16>;
 pub type MatchFieldTypeFn = fn(usize) -> FieldType;
 
 #[derive(Debug, Clone)]
-#[binrw]
-#[brw(little)]
 pub struct FitHeader {
-    /// https://developer.garmin.com/fit/protocol/
     /// Indicates the length of this file header including header size. Minimum size is 12.
-    /// This may be increased in future to add additional optional information
     pub header_size: u8,
-
     /// Protocol version number as provided in SDK
     pub protocol_version: u8,
-
     /// Profile version number as provided in SDK
     pub profile_version: u16,
-
-    /// Length of the Data Records section in bytesDoes not include Header or CRC
+    /// Length of the Data Records section in bytes. Does not include Header or CRC.
     pub data_size: u32,
-
-    /// ASCII values for “.FIT”. A FIT binary file opened with a text editor will contain a readable “.FIT” in the first line.
-    #[br(map = | x: [u8;4] | String::from_utf8_lossy(&x).to_string())]
-    #[bw(map = | _ | ".FIT".as_bytes())]
+    /// ASCII values for ".FIT".
     pub data_type: String,
-
-    /// Contains the value of the CRC (see CRC ) of Bytes 0 through 11, or may be set to 0x0000. This field is optional.
-    #[br(if(header_size == 14))]
+    /// Contains the value of the CRC of Bytes 0 through 11, or may be set to 0x0000. Optional.
     pub crc: Option<u16>,
+}
+
+impl FitHeader {
+    pub fn read_from<R: Read>(reader: &mut R) -> Result<Self> {
+        let header_size = read_u8(reader);
+        let protocol_version = read_u8(reader);
+        let profile_version = read_u16(reader, Endian::Little);
+        let data_size = io::read_u32(reader, Endian::Little);
+        let mut data_type_buf = [0u8; 4];
+        let _ = reader.read(&mut data_type_buf);
+        let data_type = String::from_utf8_lossy(&data_type_buf).to_string();
+        let crc = if header_size == 14 {
+            Some(read_u16(reader, Endian::Little))
+        } else {
+            None
+        };
+        Ok(Self {
+            header_size,
+            protocol_version,
+            profile_version,
+            data_size,
+            data_type,
+            crc,
+        })
+    }
+
+    pub fn write_to<W: Write>(&self, writer: &mut W) -> Result<()> {
+        write_u8(writer, self.header_size)?;
+        write_u8(writer, self.protocol_version)?;
+        write_u16(writer, self.profile_version, Endian::Little)?;
+        io::write_u32(writer, self.data_size, Endian::Little)?;
+        writer.write_all(b".FIT")?;
+        if let Some(crc) = self.crc {
+            write_u16(writer, crc, Endian::Little)?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -59,51 +88,81 @@ pub enum FitMessage {
     Data(FitDataMessage),
 }
 
-#[derive(BinWrite, Debug, Clone, PartialEq)]
-#[bw(little)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FitDefinitionMessage {
     pub header: FitMessageHeader,
     pub data: DefinitionMessage,
 }
 
+impl FitDefinitionMessage {
+    pub fn write_to<W: Write>(&self, writer: &mut W) -> Result<()> {
+        self.header.write_to(writer)?;
+        self.data.write_to(writer)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
-#[binrw]
-#[br(import(dev_fields: bool))]
-#[bw(little)]
 pub struct DefinitionMessage {
     pub reserved: u8,
-
-    #[br(map = DefinitionMessage::read_endian)]
-    #[bw(map = DefinitionMessage::write_endian)]
     pub endian: Endian,
-
-    #[br(is_little = (endian == Endian::Little))]
     pub global_message_number: u16,
-
     pub num_fields: u8,
-
-    #[br(count = num_fields)]
     pub fields: Vec<FieldDefinition>,
-
-    #[br(if(dev_fields))]
     pub dev_num_fields: Option<u8>,
-
-    #[br(if(dev_fields), count = dev_num_fields.unwrap_or_default())]
     pub dev_fields: Option<Vec<DevFieldDefinition>>,
 }
 
 impl DefinitionMessage {
-    fn read_endian(x: u8) -> Endian {
-        if x == 0x0 {
-            return Endian::Little;
+    pub fn read_from<R: Read>(reader: &mut R, dev_fields: bool) -> Result<Self> {
+        let reserved = read_u8(reader);
+        let endian_byte = read_u8(reader);
+        let endian = if endian_byte == 0x0 { Endian::Little } else { Endian::Big };
+        let global_message_number = read_u16(reader, endian);
+        let num_fields = read_u8(reader);
+        let mut fields = Vec::with_capacity(num_fields as usize);
+        for _ in 0..num_fields {
+            fields.push(FieldDefinition::read_from(reader));
         }
-        Endian::Big
+        let (dev_num_fields, dev_field_defs) = if dev_fields {
+            let n = read_u8(reader);
+            let mut defs = Vec::with_capacity(n as usize);
+            for _ in 0..n {
+                defs.push(DevFieldDefinition::read_from(reader));
+            }
+            (Some(n), Some(defs))
+        } else {
+            (None, None)
+        };
+        Ok(Self {
+            reserved,
+            endian,
+            global_message_number,
+            num_fields,
+            fields,
+            dev_num_fields,
+            dev_fields: dev_field_defs,
+        })
     }
-    fn write_endian(b: &Endian) -> u8 {
-        match b {
-            Endian::Big => 0x1,
-            Endian::Little => 0x0,
+
+    pub fn write_to<W: Write>(&self, writer: &mut W) -> Result<()> {
+        write_u8(writer, self.reserved)?;
+        let endian_byte = if self.endian == Endian::Big { 0x1u8 } else { 0x0u8 };
+        write_u8(writer, endian_byte)?;
+        // Always write definition in little endian (matching original #[bw(little)])
+        write_u16(writer, self.global_message_number, Endian::Little)?;
+        write_u8(writer, self.num_fields)?;
+        for field in &self.fields {
+            field.write_to(writer)?;
         }
+        if let Some(n) = self.dev_num_fields {
+            write_u8(writer, n)?;
+            if let Some(ref defs) = self.dev_fields {
+                for def in defs {
+                    def.write_to(writer)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn new(
@@ -112,10 +171,7 @@ impl DefinitionMessage {
         fields: Vec<FieldDefinition>,
         msg_type: MessageType,
     ) -> Self {
-        let endian = match is_big {
-            true => Endian::Big,
-            false => Endian::Little,
-        };
+        let endian = if is_big { Endian::Big } else { Endian::Little };
         Self {
             reserved: 0,
             endian,
@@ -134,41 +190,60 @@ pub struct FitDataMessage {
     pub data: DataMessage,
 }
 
-#[derive(Clone, Debug, PartialEq, BinRead)]
-#[br(import(definition: &FitDefinitionMessage))]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DataMessage {
-    #[br(parse_with = message_type::parse_message_type, args(definition.data.global_message_number))]
     pub message_type: MessageType,
-
-    #[br(parse_with = DataField::parse_data_field, args(message_type, &definition.data.fields), is_little = (definition.data.endian == Endian::Little))]
     pub values: Vec<DataField>,
 }
 
 impl DataMessage {
-    pub fn write<W>(&self, writer: &mut W, def_msg: &DefinitionMessage) -> BinResult<()>
-    where
-        W: Write + Seek,
-    {
-        DataField::write_data_field(
-            &self.values,
-            writer,
-            Endian::Little,
-            (self.message_type, def_msg),
-        )
+    pub fn read_from<R: Read + Seek>(
+        reader: &mut R,
+        definition: &FitDefinitionMessage,
+    ) -> Result<Self> {
+        let message_type = message_type::parse_message_type(definition.data.global_message_number);
+        let endian = definition.data.endian;
+        let values = DataField::parse_data_field(reader, endian, message_type, &definition.data.fields);
+        Ok(Self {
+            message_type,
+            values,
+        })
+    }
+
+    pub fn write_to<W: Write + Seek>(
+        &self,
+        writer: &mut W,
+        def_msg: &DefinitionMessage,
+    ) -> Result<()> {
+        DataField::write_data_field(&self.values, writer, Endian::Little, self.message_type, def_msg)
     }
 }
 
 #[derive(Debug, Copy, Clone, PartialEq)]
-#[binrw]
 pub struct FieldDefinition {
     pub definition_number: u8,
-
     pub size: u8,
-
     pub base_type: FieldDefBaseType,
 }
 
 impl FieldDefinition {
+    fn read_from<R: Read>(reader: &mut R) -> Self {
+        let definition_number = read_u8(reader);
+        let size = read_u8(reader);
+        let base_type = FieldDefBaseType::read_from(reader);
+        Self {
+            definition_number,
+            size,
+            base_type,
+        }
+    }
+
+    fn write_to<W: Write>(&self, writer: &mut W) -> Result<()> {
+        write_u8(writer, self.definition_number)?;
+        write_u8(writer, self.size)?;
+        self.base_type.write_to(writer)
+    }
+
     pub fn new(def_num: u8, size: u8, is_big: bool, val: u8) -> Self {
         Self {
             definition_number: def_num,
@@ -179,12 +254,8 @@ impl FieldDefinition {
 }
 
 #[derive(Debug, Copy, Clone, PartialEq)]
-#[binrw]
-#[br(map = FieldDefBaseType::from_bytes)]
-#[bw(map = FieldDefBaseType::to_bytes)]
 pub struct FieldDefBaseType {
     pub val: u8,
-
     pub endian: Endian,
 }
 
@@ -208,27 +279,44 @@ impl FieldDefBaseType {
         }
     }
 
+    fn read_from<R: Read>(reader: &mut R) -> Self {
+        Self::from_bytes(read_u8(reader))
+    }
+
+    fn write_to<W: Write>(&self, writer: &mut W) -> Result<()> {
+        write_u8(writer, self.to_bytes())
+    }
+
     pub fn new(is_big: bool, val: u8) -> Self {
-        let endian = match is_big {
-            true => Endian::Big,
-            false => Endian::Little,
-        };
+        let endian = if is_big { Endian::Big } else { Endian::Little };
         Self { val, endian }
     }
 }
 
 #[derive(Debug, Copy, Clone, PartialEq)]
-#[binrw]
 pub struct DevFieldDefinition {
     pub field_number: u8,
     pub size: u8,
     pub dev_data_index: u8,
 }
 
+impl DevFieldDefinition {
+    fn read_from<R: Read>(reader: &mut R) -> Self {
+        Self {
+            field_number: read_u8(reader),
+            size: read_u8(reader),
+            dev_data_index: read_u8(reader),
+        }
+    }
+
+    fn write_to<W: Write>(&self, writer: &mut W) -> Result<()> {
+        write_u8(writer, self.field_number)?;
+        write_u8(writer, self.size)?;
+        write_u8(writer, self.dev_data_index)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
-#[binrw]
-#[br(map = FitMessageHeader::from_bytes)]
-#[bw(map = FitMessageHeader::to_bytes)]
 pub struct FitMessageHeader {
     pub compressed_header: bool,
     pub definition: bool,
@@ -276,6 +364,14 @@ impl FitMessageHeader {
         }
     }
 
+    pub fn read_from<R: Read>(reader: &mut R) -> Self {
+        Self::from_bytes(read_u8(reader))
+    }
+
+    pub fn write_to<W: Write>(&self, writer: &mut W) -> Result<()> {
+        write_u8(writer, self.to_bytes())
+    }
+
     pub fn new(is_def: bool, local_num: u8) -> Self {
         Self {
             compressed_header: false,
@@ -288,16 +384,12 @@ impl FitMessageHeader {
 }
 
 pub(crate) fn fit_crc_get16(crc: u16, byte: u8) -> u16 {
-    // Compute checksum of lower four bits of byte
     let mut tmp = CRC_TABLE[(crc & 0xF) as usize];
     let mut crc = (crc >> 4) & 0x0FFF;
     crc = crc ^ tmp ^ CRC_TABLE[(byte & 0xF) as usize];
-
-    // Now compute checksum of upper four bits of byte
     tmp = CRC_TABLE[(crc & 0xF) as usize];
     crc = (crc >> 4) & 0x0FFF;
     crc = crc ^ tmp ^ CRC_TABLE[((byte >> 4) & 0xF) as usize];
-
     crc
 }
 
