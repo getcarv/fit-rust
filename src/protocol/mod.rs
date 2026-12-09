@@ -1,7 +1,5 @@
 mod consts;
 pub mod data_field;
-mod get_field_offset;
-mod get_field_scale;
 mod get_field_string_value;
 mod get_field_type;
 pub mod io;
@@ -23,10 +21,6 @@ use crate::protocol::message_type::MessageType;
 use std::fmt::Debug;
 use std::io::{Read, Result, Seek, Write};
 
-/// Profile offset in physical units. Decode a raw number as raw / scale - offset.
-pub use get_field_offset::get_field_offset_fn;
-/// Profile scale in raw units per physical unit.
-pub use get_field_scale::get_field_scale_fn;
 pub use io::Endian as FitEndian;
 
 pub type MatchScaleFn = fn(usize) -> Option<f32>;

@@ -5,16 +5,12 @@ use crate::protocol::get_field_string_value::{
 use crate::protocol::get_field_type::get_field_type_fn;
 use crate::protocol::io::{
     read_i16, read_i32, read_i64, read_i8, read_u16, read_u16_arr, read_u32, read_u32_arr,
-    read_u64, read_u8, read_u8_arr, skip_bytes,
-    write_u8, write_i8, write_u16, write_i16, write_u32, write_i32, write_u64, write_i64,
-    write_f32, write_f64, write_bytes,
-    Endian,
+    read_u64, read_u8, read_u8_arr, skip_bytes, write_bytes, write_f32, write_f64, write_i16,
+    write_i32, write_i64, write_i8, write_u16, write_u32, write_u64, write_u8, Endian,
 };
 use crate::protocol::message_type::MessageType;
 use crate::protocol::value::Value;
-use crate::protocol::{
-    DefinitionMessage, FieldDefinition, MatchFieldTypeFn,
-};
+use crate::protocol::{DefinitionMessage, FieldDefinition, MatchFieldTypeFn};
 use copyless::VecHelper;
 use std::fmt::{Debug, Formatter};
 use std::io::{Read, Result, Seek, Write};
@@ -317,12 +313,8 @@ impl DataField {
     }
 
     #[allow(unused_must_use)]
-    fn process_read_value(
-        v: &mut DataField,
-        fields: MatchFieldTypeFn,
-    ) {
+    fn process_read_value(v: &mut DataField, fields: MatchFieldTypeFn) {
         match fields(v.field_num as usize) {
-            FieldType::None => (),
             FieldType::Coordinates => {
                 if let Value::I32(ref inner) = v.value {
                     let coord = *inner as f32 * COORD_SEMICIRCLES_CALC;
@@ -341,8 +333,10 @@ impl DataField {
                     std::mem::replace(&mut v.value, Value::Time(time));
                 }
             }
-            FieldType::String | FieldType::LocaltimeIntoDay => {}
-            FieldType::Uint8
+            FieldType::None
+            | FieldType::String
+            | FieldType::LocaltimeIntoDay
+            | FieldType::Uint8
             | FieldType::Uint8Z
             | FieldType::Uint16
             | FieldType::Uint16Z
@@ -371,7 +365,9 @@ impl DataField {
         match fields(v.field_num as usize) {
             FieldType::None => Value::None,
             FieldType::Coordinates => match v.value {
-                Value::F64(degrees) => Value::I32((degrees * (2_147_483_648.0 / 180.0)).round() as i32),
+                Value::F64(degrees) => {
+                    Value::I32((degrees * (2_147_483_648.0 / 180.0)).round() as i32)
+                }
                 Value::F32(degrees) => Value::I32((degrees / COORD_SEMICIRCLES_CALC) as i32),
                 _ => Value::None,
             },
@@ -389,8 +385,9 @@ impl DataField {
                 }
                 Value::None
             }
-            FieldType::String | FieldType::LocaltimeIntoDay => v.clone().value,
-            FieldType::Uint8
+            FieldType::String
+            | FieldType::LocaltimeIntoDay
+            | FieldType::Uint8
             | FieldType::Uint8Z
             | FieldType::Uint16
             | FieldType::Uint16Z
@@ -466,9 +463,7 @@ impl DataField {
                     );
                     DataField::write_none(writer, def_field)
                 }
-                Value::None => {
-                    DataField::write_none(writer, def_field)
-                }
+                Value::None => DataField::write_none(writer, def_field),
             }?;
         }
         Ok(())
@@ -476,7 +471,7 @@ impl DataField {
 
     fn write_none<W: Write>(writer: &mut W, def_field: Option<&FieldDefinition>) -> Result<()> {
         if let Some(field) = def_field {
-            write_bytes(writer, &vec![0; usize::from(field.size)])?;
+            write_bytes(writer, &[0; 255][..usize::from(field.size)])?;
         }
         Ok(())
     }

@@ -3,8 +3,8 @@ use fit_rust::protocol::io::Endian;
 use fit_rust::protocol::message_type::MessageType;
 use fit_rust::protocol::value::Value;
 use fit_rust::protocol::{
-    DataMessage, DefinitionMessage, FitDataMessage, FitDefinitionMessage, FitHeader, FitMessage,
-    FitMessageHeader, FieldDefinition,
+    DataMessage, DefinitionMessage, FieldDefinition, FitDataMessage, FitDefinitionMessage,
+    FitHeader, FitMessage, FitMessageHeader,
 };
 use fit_rust::Fit;
 
@@ -144,7 +144,10 @@ fn roundtrip_preserves_message_types() {
         .count();
 
     assert_eq!(def_count, 2, "should have 2 definition messages");
-    assert_eq!(data_count, 3, "should have 3 data messages (1 FileId + 2 Records)");
+    assert_eq!(
+        data_count, 3,
+        "should have 3 data messages (1 FileId + 2 Records)"
+    );
 
     // Verify message types
     let data_types: Vec<_> = fit2
@@ -258,7 +261,10 @@ fn double_roundtrip_produces_identical_bytes() {
     fit2.write(tmp2.path()).unwrap();
     let bytes2 = std::fs::read(tmp2.path()).unwrap();
 
-    assert_eq!(bytes1, bytes2, "double roundtrip should produce identical bytes");
+    assert_eq!(
+        bytes1, bytes2,
+        "double roundtrip should produce identical bytes"
+    );
 }
 
 #[test]
@@ -275,10 +281,30 @@ fn encodes_precise_degrees_and_raw_altitude() {
     }
     let bytes = fit.to_bytes().unwrap();
     let end = bytes.len() - 2;
-    assert_eq!(i32::from_le_bytes(bytes[end-10..end-6].try_into().unwrap()), 538_343_808);
-    assert_eq!(i32::from_le_bytes(bytes[end-6..end-2].try_into().unwrap()), -1_376_127_552);
-    assert_eq!(u16::from_le_bytes(bytes[end-2..end].try_into().unwrap()), 32_500);
+    assert_eq!(
+        i32::from_le_bytes(bytes[end - 10..end - 6].try_into().unwrap()),
+        538_343_808
+    );
+    assert_eq!(
+        i32::from_le_bytes(bytes[end - 6..end - 2].try_into().unwrap()),
+        -1_376_127_552
+    );
+    assert_eq!(
+        u16::from_le_bytes(bytes[end - 2..end].try_into().unwrap()),
+        32_500
+    );
     let parsed = Fit::read(bytes).unwrap();
-    let FitMessage::Data(last) = parsed.data.last().unwrap() else { panic!("missing record") };
+    let FitMessage::Data(last) = parsed.data.last().unwrap() else {
+        panic!("missing record")
+    };
     assert_eq!(last.data.values[3].value, Value::U16(32_500));
+}
+
+#[test]
+fn twelve_byte_header_is_included_in_file_crc() {
+    let mut fit = build_test_fit();
+    fit.header.header_size = 12;
+    fit.header.crc = None;
+    let bytes = fit.to_bytes().unwrap();
+    assert_eq!(bytes.into_iter().fold(0, fit_crc_get16), 0);
 }
