@@ -1,7 +1,5 @@
 mod consts;
 pub mod data_field;
-mod get_field_offset;
-mod get_field_scale;
 mod get_field_string_value;
 mod get_field_type;
 pub mod io;

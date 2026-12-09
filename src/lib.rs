@@ -1,6 +1,5 @@
 pub mod protocol;
 
-use crate::protocol::io::{skip_bytes, write_u16, Endian};
 use crate::protocol::macros::get_field_value;
 use crate::protocol::message_type::MessageType;
 use crate::protocol::value::Value;
@@ -77,42 +76,33 @@ impl Fit {
     }
 
     pub fn write<P: AsRef<Path>>(&self, file: P) -> Result<()> {
-        let mut buf = Vec::with_capacity(
-            (self.header.data_size + self.header.header_size as u32 + 2) as usize,
-        );
-        let header = self.write_buf(&mut buf)?;
-        Fit::write_crc(header, &mut buf)?;
-        write(file, &buf)?;
-        Ok(())
+        write(file, self.to_bytes()?)
     }
 
-    fn write_crc(header: FitHeader, buf: &mut Vec<u8>) -> Result<()> {
-        let mut header_crc: Option<u16> = None;
-        if header.crc.is_some() {
-            let header_bytes = &buf[0..(header.header_size - 2) as usize];
-            header_crc = Some(calculate_fit_crc(header_bytes));
+    /// Encode the file header, messages and checksums.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        let header_size = usize::from(self.header.header_size);
+        if header_size < 12 || (self.header.crc.is_some() && header_size < 14) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Invalid FIT header size",
+            ));
         }
-        let end_byte = header.header_size as u32 + header.data_size;
-        let body = &buf[header.header_size as usize..end_byte as usize];
-        let body_crc = calculate_fit_crc(body);
-        let mut writer = Cursor::new(buf);
-        match header_crc {
-            None => {}
-            Some(crc) => {
-                writer.seek(SeekFrom::Start(header.header_size as u64 - 2))?;
-                write_u16(&mut writer, crc, Endian::Little)?;
-            }
+        let mut buf = vec![0; header_size];
+        self.write_buf(&mut buf)?;
+        if self.header.crc.is_some() {
+            let crc = calculate_fit_crc(&buf[..header_size - 2]);
+            buf[header_size - 2..header_size].copy_from_slice(&crc.to_le_bytes());
         }
-        writer.seek(SeekFrom::End(0))?;
-        write_u16(&mut writer, body_crc, Endian::Little)?;
-        writer.flush()?;
-        Ok(())
+        let file_crc = calculate_fit_crc(&buf);
+        buf.extend(file_crc.to_le_bytes());
+        Ok(buf)
     }
 
-    pub(crate) fn write_buf(&self, buf: &mut Vec<u8>) -> Result<FitHeader> {
+    fn write_buf(&self, buf: &mut Vec<u8>) -> Result<()> {
         let mut queue: VecDeque<(u8, FitDefinitionMessage)> = VecDeque::new();
         let mut writer = Cursor::new(buf);
-        skip_bytes(&mut writer, self.header.header_size);
+        writer.set_position(u64::from(self.header.header_size));
         for massage in &self.data {
             match massage {
                 FitMessage::Definition(msg) => {
@@ -139,11 +129,14 @@ impl Fit {
             }
         }
         let mut header = self.header.clone();
-        header.data_size = writer.position() as u32 - header.header_size as u32;
+        header.data_size = u32::try_from(writer.position() - u64::from(header.header_size))
+            .map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "FIT payload too large")
+            })?;
         writer.seek(SeekFrom::Start(0))?;
         header.write_to(&mut writer)?;
         writer.flush()?;
-        Ok(header)
+        Ok(())
     }
 }
 
