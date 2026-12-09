@@ -260,3 +260,25 @@ fn double_roundtrip_produces_identical_bytes() {
 
     assert_eq!(bytes1, bytes2, "double roundtrip should produce identical bytes");
 }
+
+#[test]
+fn encodes_precise_degrees_and_raw_altitude() {
+    let mut fit = build_test_fit();
+    for message in &mut fit.data {
+        if let FitMessage::Data(record) = message {
+            if record.data.message_type == MessageType::Record {
+                record.data.values[1].value = Value::F64(45.1234567);
+                record.data.values[2].value = Value::F64(-115.3456789);
+                record.data.values[3].value = Value::U16(32_500); // 6,000 m
+            }
+        }
+    }
+    let bytes = fit.to_bytes().unwrap();
+    let end = bytes.len() - 2;
+    assert_eq!(i32::from_le_bytes(bytes[end-10..end-6].try_into().unwrap()), 538_343_808);
+    assert_eq!(i32::from_le_bytes(bytes[end-6..end-2].try_into().unwrap()), -1_376_127_552);
+    assert_eq!(u16::from_le_bytes(bytes[end-2..end].try_into().unwrap()), 32_500);
+    let parsed = Fit::read(bytes).unwrap();
+    let FitMessage::Data(last) = parsed.data.last().unwrap() else { panic!("missing record") };
+    assert_eq!(last.data.values[3].value, Value::U16(32_500));
+}

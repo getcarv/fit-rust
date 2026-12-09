@@ -1,6 +1,4 @@
 use crate::protocol::consts::{COORD_SEMICIRCLES_CALC, PSEUDO_EPOCH};
-use crate::protocol::get_field_offset::get_field_offset_fn;
-use crate::protocol::get_field_scale::get_field_scale_fn;
 use crate::protocol::get_field_string_value::{
     get_field_key_from_string, get_field_string_value, FieldType,
 };
@@ -15,7 +13,7 @@ use crate::protocol::io::{
 use crate::protocol::message_type::MessageType;
 use crate::protocol::value::Value;
 use crate::protocol::{
-    DefinitionMessage, FieldDefinition, MatchFieldTypeFn, MatchOffsetFn, MatchScaleFn,
+    DefinitionMessage, FieldDefinition, MatchFieldTypeFn,
 };
 use copyless::VecHelper;
 use std::fmt::{Debug, Formatter};
@@ -64,11 +62,9 @@ impl DataField {
                     .init(DataField::new(fd.definition_number, data));
             }
             // check each value in case the raw value needs further processing
-            let scales = get_field_scale_fn(message_type);
-            let offsets = get_field_offset_fn(message_type);
             let fields = get_field_type_fn(message_type);
             for v in &mut values {
-                DataField::process_read_value(v, fields, scales, offsets);
+                DataField::process_read_value(v, fields);
             }
         }
         values
@@ -324,8 +320,6 @@ impl DataField {
     fn process_read_value(
         v: &mut DataField,
         fields: MatchFieldTypeFn,
-        scales: MatchScaleFn,
-        offsets: MatchOffsetFn,
     ) {
         match fields(v.field_num as usize) {
             FieldType::None => (),
@@ -354,14 +348,7 @@ impl DataField {
             | FieldType::Uint16Z
             | FieldType::Uint32
             | FieldType::Uint32Z
-            | FieldType::Sint8 => {
-                if let Some(s) = scales(v.field_num as usize) {
-                    v.value.scale(s);
-                }
-                if let Some(o) = offsets(v.field_num as usize) {
-                    v.value.offset(o);
-                }
-            }
+            | FieldType::Sint8 => {}
             f => {
                 if let Value::U8(k) = v.value {
                     if let Some(t) = get_field_string_value(f, usize::from(k)) {
@@ -379,19 +366,15 @@ impl DataField {
     fn process_write_value(
         v: &DataField,
         fields: MatchFieldTypeFn,
-        scales: MatchScaleFn,
-        offsets: MatchOffsetFn,
         def_field: Option<&FieldDefinition>,
     ) -> Value {
         match fields(v.field_num as usize) {
             FieldType::None => Value::None,
-            FieldType::Coordinates => {
-                if let Value::F32(ref inner) = v.value {
-                    let coord = *inner / COORD_SEMICIRCLES_CALC;
-                    return Value::I32(coord as i32);
-                }
-                Value::None
-            }
+            FieldType::Coordinates => match v.value {
+                Value::F64(degrees) => Value::I32((degrees * (2_147_483_648.0 / 180.0)).round() as i32),
+                Value::F32(degrees) => Value::I32((degrees / COORD_SEMICIRCLES_CALC) as i32),
+                _ => Value::None,
+            },
             FieldType::DateTime | FieldType::Timestamp => {
                 if let Value::Time(ref inner) = v.value {
                     let date = *inner - PSEUDO_EPOCH;
@@ -413,16 +396,7 @@ impl DataField {
             | FieldType::Uint16Z
             | FieldType::Uint32
             | FieldType::Uint32Z
-            | FieldType::Sint8 => {
-                let mut v = v.clone();
-                if let Some(s) = scales(v.field_num as usize) {
-                    v.value.rescale(s);
-                }
-                if let Some(o) = offsets(v.field_num as usize) {
-                    v.value.reoffset(o);
-                }
-                v.value
-            }
+            | FieldType::Sint8 => v.value.clone(),
             f => {
                 let v = v.clone();
                 if let Value::Enum(k) = v.value {
@@ -455,13 +429,11 @@ impl DataField {
         message_type: MessageType,
         def_msg: &DefinitionMessage,
     ) -> Result<()> {
-        let scales = get_field_scale_fn(message_type);
-        let offsets = get_field_offset_fn(message_type);
         let fields = get_field_type_fn(message_type);
         for (i, field) in values.iter().enumerate() {
             let def_field = def_msg.fields.get(i);
-            let value = DataField::process_write_value(field, fields, scales, offsets, def_field);
-            let _ = match &value {
+            let value = DataField::process_write_value(field, fields, def_field);
+            match &value {
                 Value::U8(v) => write_u8(writer, *v),
                 Value::I8(v) => write_i8(writer, *v),
                 Value::U16(v) => write_u16(writer, *v, endian),
@@ -492,30 +464,20 @@ impl DataField {
                         "Write Enum({:?}) is unimplemented, def_field: {:?}",
                         e, def_field
                     );
-                    DataField::write_none(writer, def_field);
-                    Ok(())
+                    DataField::write_none(writer, def_field)
                 }
                 Value::None => {
-                    DataField::write_none(writer, def_field);
-                    Ok(())
+                    DataField::write_none(writer, def_field)
                 }
-            };
+            }?;
         }
         Ok(())
     }
 
-    fn write_none<W>(writer: &mut W, def_field: Option<&FieldDefinition>)
-    where
-        W: Write + Seek,
-    {
-        match def_field {
-            None => {
-                println!("Can not write from None!");
-            }
-            Some(def_field) => {
-                let vec: Vec<u8> = vec![0x00; def_field.size as usize];
-                let _ = write_bytes(writer, &vec);
-            }
+    fn write_none<W: Write>(writer: &mut W, def_field: Option<&FieldDefinition>) -> Result<()> {
+        if let Some(field) = def_field {
+            write_bytes(writer, &vec![0; usize::from(field.size)])?;
         }
+        Ok(())
     }
 }

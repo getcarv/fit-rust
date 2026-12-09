@@ -77,13 +77,15 @@ impl Fit {
     }
 
     pub fn write<P: AsRef<Path>>(&self, file: P) -> Result<()> {
-        let mut buf = Vec::with_capacity(
-            (self.header.data_size + self.header.header_size as u32 + 2) as usize,
-        );
+        write(file, self.to_bytes()?)
+    }
+
+    /// Encode the file header, messages and checksums.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        let mut buf = Vec::new();
         let header = self.write_buf(&mut buf)?;
         Fit::write_crc(header, &mut buf)?;
-        write(file, &buf)?;
-        Ok(())
+        Ok(buf)
     }
 
     fn write_crc(header: FitHeader, buf: &mut Vec<u8>) -> Result<()> {
@@ -92,8 +94,7 @@ impl Fit {
             let header_bytes = &buf[0..(header.header_size - 2) as usize];
             header_crc = Some(calculate_fit_crc(header_bytes));
         }
-        let end_byte = header.header_size as u32 + header.data_size;
-        let body = &buf[header.header_size as usize..end_byte as usize];
+        let body = &buf[usize::from(header.header_size)..];
         let body_crc = calculate_fit_crc(body);
         let mut writer = Cursor::new(buf);
         match header_crc {
@@ -139,7 +140,8 @@ impl Fit {
             }
         }
         let mut header = self.header.clone();
-        header.data_size = writer.position() as u32 - header.header_size as u32;
+        header.data_size = u32::try_from(writer.position() - u64::from(header.header_size))
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "FIT payload too large"))?;
         writer.seek(SeekFrom::Start(0))?;
         header.write_to(&mut writer)?;
         writer.flush()?;
